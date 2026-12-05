@@ -14,8 +14,8 @@
 
 GitHub Releases から以下のZIPをダウンロードしてください。
 
-- `AnimeSmoother-0.9.10-macOS.zip`
-- `AnimeSmoother-0.9.10-Windows.zip`
+- `AnimeSmoother-0.9.11-macOS.zip`
+- `AnimeSmoother-0.9.11-Windows.zip`（準備中の場合は 0.9.10 を使用してください）
 
 ### インストール
 
@@ -77,9 +77,19 @@ Filter / Anime / Anime Smoother
 | `Enabled` | エフェクトのオン／オフです。 |
 | `Smoothness` | スムージングの強さです。高くすると効果が強くなります。 |
 | `Smooth Range` | 色差をどこまで同じ境界として扱うかの範囲です。近い色の境界に効かせたい場合に上げます。 |
-| `Alpha Aware` | アルファ境界を考慮します。通常はオンのままで使います。 |
-| `Process Premultiplied` | Premultiplied Alpha素材向けの処理です。通常はオフで、必要な場合だけオンにします。 |
-| `Smoothing Mode` | `Standard`、`Smooth`、`Extra Smooth` から選べます。`Extra Smooth` は2回処理するため、細部が少し柔らかくなる場合があります。 |
+| `Smoothing Mode` | `Standard`、`Smooth`、`Extra Smooth` から選べます。0.9.11 以降、`Extra Smooth` は `Smooth` と同じ処理です（以前の2回処理は細い線を痩せさせるため廃止しました）。 |
+| `Alpha Edge` | `Outward`（既定）は、透明部分との境界のアンチエイリアスを外側にだけ付け、外周の輪郭線を痩せさせません。`Legacy` は 0.9.10 以前と同じ処理です。 |
+
+Premultiplied かどうかはホストから自動で判定します（0.9.11 以降。`Alpha Aware` と `Process Premultiplied` は旧プロジェクト互換のため非表示で残しています）。
+
+入力は、アンチエイリアスのかかっていないベタ塗りの素材を想定しています。キーヤーで背景を抜く場合はゆとりを 0 にし、ほかのスムージング処理より前にこのエフェクトを置いてください。
+
+### 0.9.11 外周線と不具合の修正
+
+- 透明部分に接する外周の輪郭線が、背景に合成したときに痩せたり途切れたりする問題を修正（`Alpha Edge = Outward`）
+- `Extra Smooth` で細い線が痩せる問題を修正
+- 32bit／16bit 入力で、処理していない画素まで 8bit に丸められていた問題を修正（HDR 値を保持）
+- Premultiplied の自動判定と、透明画素に色が残って白いフチが出る問題の修正
 
 ### 0.9.10 高速化アップデート
 
@@ -106,16 +116,25 @@ It is free to use and released under the Apache License 2.0.
 
 Version 0.9.x switches the active renderer to a port of the Apache-2.0 `loilo-inc/smooth` pattern algorithm. The previous MLAA-style, region-based, SSAA, contour, and simplified pattern test cores remain in the source tree for comparison, but the OFX plugin now runs the original up/down/8-connected/lack pattern routines through an OFX pixel wrapper.
 
-The current prototype is designed not to grow silhouettes outward. Fully transparent pixels are left transparent, and alpha smoothing is applied by reducing coverage on the existing inside edge rather than painting new pixels outside the source shape.
+Since 0.9.11 the default `Alpha Edge = Outward` keeps every originally opaque pixel at a transparent edge unchanged and adds anti-aliasing coverage only on the transparent side, so outlines on the silhouette keep their width. `Alpha Edge = Legacy` restores the 0.9.10 behaviour (alpha smoothing on the inside edge only).
 
 ## Download
 
 Prebuilt macOS and Windows packages are distributed from GitHub Releases.
 
-- `AnimeSmoother-0.9.10-macOS.zip`
-- `AnimeSmoother-0.9.10-Windows.zip`
+- `AnimeSmoother-0.9.11-macOS.zip`
+- `AnimeSmoother-0.9.11-Windows.zip` (use 0.9.10 until the Windows build is published)
 
 Each ZIP contains the OFX bundle, install notes, license text, and third-party notices.
+
+## 0.9.11 Outline and Bug-Fix Update
+
+- `Alpha Edge = Outward` (default): outlines touching transparency are no longer eroded when composited over a background.
+- `Extra Smooth` no longer runs a second pass (it thinned 1px lines by up to 22%); it now matches `Smooth`.
+- Pixels the smoother does not change are copied bit-exactly from the source (no 8-bit round trip, HDR values preserved).
+- Premultiplication is read from the host; fully transparent pixels never keep colour (fixes white fringes).
+- The alpha cut-off now always compares against the original input.
+- Input should be flat, non-anti-aliased artwork. Place keyers (with zero softness) before this effect and other smoothing effects after it.
 
 ## Speed Update
 

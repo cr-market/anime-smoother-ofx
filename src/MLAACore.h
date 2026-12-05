@@ -59,6 +59,7 @@ struct Settings {
     Quality quality = Quality::Standard;
     float smoothRange = 1.0f;
     int smoothingPasses = 1;
+    bool outwardAlpha = false;  // 0.9.11: anti-alias transparent edges outward only (outline is not eroded)
     ScaleAlgorithm scaleAlgorithm = ScaleAlgorithm::EdgeAware;
     FalloffCurve colorFalloff = FalloffCurve::EaseInOut;
     DebugView debugView = DebugView::Final;

@@ -12,7 +12,7 @@ namespace {
 
 constexpr const char* kPluginIdentifier = "com.example.AnimeSmoother";
 constexpr int kPluginVersionMajor = 0;
-constexpr int kPluginVersionMinor = 45;
+constexpr int kPluginVersionMinor = 46;
 
 constexpr const char* kParamEnabled = "enabled";
 constexpr const char* kParamBlendStrength = "blendStrength";
@@ -20,6 +20,7 @@ constexpr const char* kParamSmoothRange = "smoothRange";
 constexpr const char* kParamAlphaAware = "alphaAware";
 constexpr const char* kParamProcessPremultiplied = "processPremultiplied";
 constexpr const char* kParamQuality = "quality";
+constexpr const char* kParamAlphaEdge = "alphaEdge";
 
 template <class T>
 float fromStorage(T value);
@@ -186,6 +187,7 @@ public:
         , alphaAware_(fetchBooleanParam(kParamAlphaAware))
         , processPremultiplied_(fetchBooleanParam(kParamProcessPremultiplied))
         , quality_(fetchChoiceParam(kParamQuality))
+        , alphaEdge_(fetchChoiceParam(kParamAlphaEdge))
     {
     }
 
@@ -226,6 +228,11 @@ public:
         return false;
     }
 
+    void getClipPreferences(OFX::ClipPreferencesSetter& prefs) override
+    {
+        prefs.setOutputPremultiplication(sourceClip_->getPreMultiplication());
+    }
+
     void getRegionsOfInterest(const OFX::RegionsOfInterestArguments& args, OFX::RegionOfInterestSetter& rois) override
     {
         int quality = 1;
@@ -255,11 +262,13 @@ private:
         settings.smoothRange = static_cast<float>(doubleValue);
         alphaAware_->getValueAtTime(time, boolValue);
         settings.alphaAware = boolValue;
-        processPremultiplied_->getValueAtTime(time, boolValue);
-        settings.processPremultiplied = boolValue;
+        // 0.9.11: premultiplication comes from the host; the old manual switch is kept hidden for old projects.
+        settings.processPremultiplied = sourceClip_->getPreMultiplication() == OFX::eImagePreMultiplied;
         quality_->getValueAtTime(time, intValue);
         settings.quality = intValue >= 1 ? mlaa::Quality::High : mlaa::Quality::Standard;
-        settings.smoothingPasses = intValue == 2 ? 2 : 1;
+        settings.smoothingPasses = 1;   // 0.9.11: Extra Smooth no longer runs a second pass
+        alphaEdge_->getValueAtTime(time, intValue);
+        settings.outwardAlpha = intValue == 0;
         settings.debugView = mlaa::DebugView::Final;
         return settings;
     }
@@ -291,12 +300,28 @@ private:
             }
         }
 
-        loilosmooth::process8(srcPixels.data(), dstPixels.data(), width, height, settingsAt(time));
+        mlaa::Settings settings = settingsAt(time);
+        if (Components != 4) {
+            settings.outwardAlpha = false;
+            settings.processPremultiplied = false;
+        }
+        loilosmooth::process8(srcPixels.data(), dstPixels.data(), width, height, settings);
 
         for (int y = 0; y < height; ++y) {
             for (int x = 0; x < width; ++x) {
-                writeAePixel<T, Components>(dst, renderWindow.x1 + x, renderWindow.y1 + y,
-                    dstPixels[static_cast<std::size_t>(y) * width + x]);
+                const std::size_t i = static_cast<std::size_t>(y) * width + x;
+                const PF_Pixel8& a = srcPixels[i];
+                const PF_Pixel8& b = dstPixels[i];
+                if (a.alpha == b.alpha && a.red == b.red && a.green == b.green && a.blue == b.blue) {
+                    // 0.9.11: untouched pixels are copied bit-exactly (no 8-bit round trip, HDR values kept)
+                    const T* sp = static_cast<const T*>(src.getPixelAddress(renderWindow.x1 + x, renderWindow.y1 + y));
+                    T* dp = static_cast<T*>(dst.getPixelAddress(renderWindow.x1 + x, renderWindow.y1 + y));
+                    if (sp && dp) {
+                        for (int c = 0; c < Components; ++c) dp[c] = sp[c];
+                    }
+                    continue;
+                }
+                writeAePixel<T, Components>(dst, renderWindow.x1 + x, renderWindow.y1 + y, b);
             }
         }
     }
@@ -309,6 +334,7 @@ private:
     OFX::BooleanParam* alphaAware_;
     OFX::BooleanParam* processPremultiplied_;
     OFX::ChoiceParam* quality_;
+    OFX::ChoiceParam* alphaEdge_;
 };
 
 class AnimeLinePluginFactory final : public OFX::PluginFactoryHelper<AnimeLinePluginFactory> {
@@ -374,11 +400,13 @@ public:
         OFX::BooleanParamDescriptor* alphaAware = desc.defineBooleanParam(kParamAlphaAware);
         alphaAware->setLabels("Alpha Aware", "Alpha Aware", "Alpha Aware");
         alphaAware->setDefault(true);
+        alphaAware->setIsSecret(true);   // 0.9.11: had no effect; kept hidden so old projects still load
         page->addChild(*alphaAware);
 
         OFX::BooleanParamDescriptor* processPremultiplied = desc.defineBooleanParam(kParamProcessPremultiplied);
         processPremultiplied->setLabels("Process Premultiplied", "Process Premultiplied", "Process Premultiplied");
         processPremultiplied->setDefault(false);
+        processPremultiplied->setIsSecret(true);   // 0.9.11: taken from the host automatically
         page->addChild(*processPremultiplied);
 
         OFX::ChoiceParamDescriptor* quality = desc.defineChoiceParam(kParamQuality);
@@ -388,6 +416,14 @@ public:
         quality->appendOption("Extra Smooth");
         quality->setDefault(0);
         page->addChild(*quality);
+
+        OFX::ChoiceParamDescriptor* alphaEdge = desc.defineChoiceParam(kParamAlphaEdge);
+        alphaEdge->setLabels("Alpha Edge", "Alpha Edge", "Alpha Edge");
+        alphaEdge->appendOption("Outward");
+        alphaEdge->appendOption("Legacy");
+        alphaEdge->setDefault(0);
+        alphaEdge->setHint("Outward: anti-aliasing at transparent edges is added outside the shape only, so outlines keep their width. Legacy: behaviour of 0.9.10 and earlier.");
+        page->addChild(*alphaEdge);
     }
 
     OFX::ImageEffect* createInstance(OfxImageEffectHandle handle, OFX::ContextEnum) override
