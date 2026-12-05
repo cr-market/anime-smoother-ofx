@@ -12,10 +12,10 @@
 
 ### ダウンロード
 
-GitHub Releases から以下のZIPをダウンロードしてください。
+お使いの OS に対応する ZIP をダウンロードしてください。
 
-- `AnimeSmoother-0.9.11-macOS.zip`
-- `AnimeSmoother-0.9.11-Windows.zip`（準備中の場合は 0.9.10 を使用してください）
+- [macOS 版（Apple Silicon / Intel）](https://github.com/cr-market/anime-smoother-ofx/releases/download/v0.9.11/AnimeSmoother-0.9.11-macOS.zip)
+- [Windows 版（x64）](https://github.com/cr-market/anime-smoother-ofx/releases/download/v0.9.11/AnimeSmoother-0.9.11-Windows.zip)
 
 ### インストール
 
