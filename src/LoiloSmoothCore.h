@@ -557,6 +557,13 @@ inline void runLoilo8(std::vector<PF_Pixel8>& inputPixels,
     }
 }
 
+inline void runPasses(std::vector<PF_Pixel8>& work, std::vector<PF_Pixel8>& out, int width, int height, const Settings& settings)
+{
+    // 0.9.11: a second pass re-detected the first pass' blends as new edges and thinned 1px lines by up to 22%.
+    // "Extra Smooth" now runs a single pass (same as "Smooth"); smoothingPasses is kept for compatibility.
+    runLoilo8(work, out, width, height, settings);
+}
+
 inline void process(const Pixel* src, Pixel* dst, int width, int height, const Settings& settings)
 {
     if (!settings.enabled || settings.blendStrength <= 0.0f || width <= 0 || height <= 0) {
@@ -578,12 +585,7 @@ inline void process(const Pixel* src, Pixel* dst, int width, int height, const S
         inputPixels[i] = toAePixel(base[i]);
     }
 
-    const int passes = std::max(1, std::min(2, settings.smoothingPasses));
-    runLoilo8(inputPixels, outputPixels, width, height, settings);
-    for (int pass = 1; pass < passes; ++pass) {
-        inputPixels = outputPixels;
-        runLoilo8(inputPixels, outputPixels, width, height, settings);
-    }
+    runPasses(inputPixels, outputPixels, width, height, settings);
 
     for (std::size_t i = 0; i < pixelCount; ++i) {
         Pixel out = fromAePixel(outputPixels[i]);
@@ -602,6 +604,45 @@ inline void process(const Pixel* src, Pixel* dst, int width, int height, const S
     }
 }
 
+// Outward-only alpha edge (0.9.11).
+// Transparent pixels are replaced by an opaque key colour K that does not occur in the image, the unchanged
+// smoothing core runs on that fully opaque image, and afterwards:
+//  - opaque pixels touching a transparent pixel keep their input value (the outline is never eroded),
+//  - transparent pixels that received a blend are "unmixed" into alpha + the neighbouring opaque colour.
+namespace detail {
+
+inline uint32_t packRgb(const PF_Pixel8& p)
+{
+    return (uint32_t(p.red) << 16) | (uint32_t(p.green) << 8) | uint32_t(p.blue);
+}
+
+inline PF_Pixel8 chooseKeyColour(const std::vector<PF_Pixel8>& px, const std::vector<uint8_t>& transparent)
+{
+    static const PF_Pixel8 candidates[] = {
+        { 255, 255, 255, 255 }, { 255, 0, 255, 0 }, { 255, 255, 0, 255 }, { 255, 0, 255, 255 },
+        { 255, 0, 0, 255 }, { 255, 255, 255, 0 }, { 255, 0, 255, 0 }, { 255, 1, 254, 3 } };
+    // PF_Pixel8 member order is alpha, red, green, blue.
+    std::vector<uint8_t> seen(1u << 24 >> 3, 0);  // 2 MB bitset over RGB
+    for (std::size_t i = 0; i < px.size(); ++i) {
+        if (transparent[i]) continue;
+        const uint32_t k = packRgb(px[i]);
+        seen[k >> 3] |= uint8_t(1u << (k & 7));
+    }
+    for (const PF_Pixel8& c : candidates) {
+        const uint32_t k = packRgb(c);
+        if (!(seen[k >> 3] & (1u << (k & 7)))) return c;
+    }
+    for (uint32_t k = 0xFFFFFF; k > 0; --k) {
+        if (!(seen[k >> 3] & (1u << (k & 7)))) {
+            PF_Pixel8 c {}; c.alpha = 255; c.red = uint8_t(k >> 16); c.green = uint8_t(k >> 8); c.blue = uint8_t(k);
+            return c;
+        }
+    }
+    return candidates[0];
+}
+
+} // namespace detail
+
 inline void process8(const PF_Pixel8* src, PF_Pixel8* dst, int width, int height, const Settings& settings)
 {
     if (!settings.enabled || settings.blendStrength <= 0.0f || width <= 0 || height <= 0) {
@@ -610,28 +651,82 @@ inline void process8(const PF_Pixel8* src, PF_Pixel8* dst, int width, int height
     }
 
     const std::size_t pixelCount = static_cast<std::size_t>(width) * height;
-    std::vector<PF_Pixel8> inputPixels(src, src + pixelCount);
+    std::vector<PF_Pixel8> original(src, src + pixelCount);   // straight-alpha copy of the input, never modified
     if (settings.processPremultiplied) {
-        for (PF_Pixel8& p : inputPixels) {
+        for (PF_Pixel8& p : original) {
             p = unpremultiplyAe(p);
         }
     }
 
-    std::vector<PF_Pixel8> outputPixels(pixelCount);
-    const int passes = std::max(1, std::min(2, settings.smoothingPasses));
-    runLoilo8(inputPixels, outputPixels, width, height, settings);
-    for (int pass = 1; pass < passes; ++pass) {
-        inputPixels = outputPixels;
-        runLoilo8(inputPixels, outputPixels, width, height, settings);
+    const uint8_t alphaCutoff = static_cast<uint8_t>(std::max(0.0f, std::min(255.0f, alphaThreshold(settings) * 255.0f + 0.5f)));
+    std::vector<uint8_t> transparent(pixelCount, 0);
+    bool anyTransparent = false;
+    for (std::size_t i = 0; i < pixelCount; ++i) {
+        transparent[i] = original[i].alpha <= alphaCutoff;
+        anyTransparent |= transparent[i] != 0;
+    }
+    const bool outward = settings.outwardAlpha && anyTransparent;
+
+    std::vector<PF_Pixel8> work = original;
+    PF_Pixel8 key {};
+    if (outward) {
+        key = detail::chooseKeyColour(original, transparent);
+        for (std::size_t i = 0; i < pixelCount; ++i) {
+            if (transparent[i]) work[i] = key;
+        }
     }
 
-    const uint8_t alphaCutoff = static_cast<uint8_t>(std::max(0.0f, std::min(255.0f, alphaThreshold(settings) * 255.0f + 0.5f)));
-    for (std::size_t i = 0; i < pixelCount; ++i) {
-        PF_Pixel8 out = inputPixels[i].alpha <= alphaCutoff ? inputPixels[i] : outputPixels[i];
-        if (settings.processPremultiplied) {
-            out = premultiplyAe(out);
+    std::vector<PF_Pixel8> processed(pixelCount);
+    runPasses(work, processed, width, height, settings);
+
+    auto isT = [&](int x, int y) {
+        return x >= 0 && y >= 0 && x < width && y < height && transparent[static_cast<std::size_t>(y) * width + x];
+    };
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            const std::size_t i = static_cast<std::size_t>(y) * width + x;
+            PF_Pixel8 out;
+            if (!outward) {
+                // Legacy behaviour (the cut-off now always compares against the original input).
+                out = transparent[i] ? original[i] : processed[i];
+            } else if (!transparent[i]) {
+                bool touches = false;
+                for (int dy = -1; dy <= 1 && !touches; ++dy)
+                    for (int dx = -1; dx <= 1; ++dx)
+                        if ((dx || dy) && isT(x + dx, y + dy)) { touches = true; break; }
+                out = touches ? original[i] : processed[i];
+            } else {
+                out = original[i];
+                const PF_Pixel8& o = processed[i];
+                if (detail::packRgb(o) != detail::packRgb(key)) {
+                    // nearest originally opaque neighbour (blends only reach adjacent pixels)
+                    int best = -1; int bestD = 99;
+                    for (int dy = -1; dy <= 1; ++dy)
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            const int xx = x + dx, yy = y + dy;
+                            if ((dx || dy) && xx >= 0 && yy >= 0 && xx < width && yy < height && !isT(xx, yy)) {
+                                const int d = dx * dx + dy * dy;
+                                if (d < bestD) { bestD = d; best = yy * width + xx; }
+                            }
+                        }
+                    if (best >= 0) {
+                        const PF_Pixel8& c = original[static_cast<std::size_t>(best)];
+                        const float kc[3] = { float(key.red) - c.red, float(key.green) - c.green, float(key.blue) - c.blue };
+                        const float ko[3] = { float(key.red) - o.red, float(key.green) - o.green, float(key.blue) - o.blue };
+                        const float den = kc[0] * kc[0] + kc[1] * kc[1] + kc[2] * kc[2];
+                        if (den >= 60.0f * 60.0f / 3.0f) {
+                            const float t = std::max(0.0f, std::min(1.0f, (kc[0] * ko[0] + kc[1] * ko[1] + kc[2] * ko[2]) / den));
+                            const uint8_t a = static_cast<uint8_t>(t * float(c.alpha) + 0.5f);
+                            if (a > 0) { out = c; out.alpha = a; }
+                        }
+                    }
+                }
+            }
+            if (settings.processPremultiplied) {
+                out = premultiplyAe(out);
+            }
+            dst[i] = out;
         }
-        dst[i] = out;
     }
 }
 
